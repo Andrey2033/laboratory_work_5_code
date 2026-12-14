@@ -1,31 +1,79 @@
-"""Доменные тесты book_room. Допишите тесты по TODO ниже."""
+"""Проверка правил бронирования без подключения к базе."""
 
 from datetime import datetime
 
 import pytest
 
+from app.models import Booking
 from app.service import book_room
 
-# TODO: пометьте каждый тест в этом файле маркером unit (@pytest.mark.unit)
 
-# TODO: тест успешного бронирования без пересечений:
-#  бронирование появляется в fake_bookings.added
+def at(hour, minute=0):
+    return datetime(2026, 1, 1, hour, minute)
 
-# TODO: тест на несуществующую комнату: поднимается LookupError
 
-# TODO: тест на интервал, где начало не раньше конца (start >= end):
-#  поднимается ValueError
+@pytest.mark.unit
+def test_book_free_room(room, fake_rooms, fake_bookings):
+    booking = book_room(room.id, "Анна", at(10), at(11), fake_rooms, fake_bookings)
 
-# TODO: параметризованный тест границ пересечения. Заранее добавьте
-#  в fake_bookings.added бронирование на 10:00-11:00 и параметризуйте
-#  интервалы:
-#  - (09:00, 10:00) не пересекается, бронирование должно пройти
-#  - (11:00, 12:00) не пересекается, бронирование должно пройти
-#  - (10:30, 11:30) пересекается частично, ValueError
-#  - (09:30, 10:30) пересекается частично, ValueError
-#  - (10:00, 11:00) совпадает полностью, ValueError
-#  - (09:00, 12:00) полностью покрывает существующее бронирование, ValueError
-#  - (10:15, 10:45) полностью внутри существующего бронирования, ValueError
+    assert fake_bookings.added == [booking]
+    assert booking.room_id == room.id
+    assert booking.organizer == "Анна"
+    assert (booking.start_time, booking.end_time) == (at(10), at(11))
 
-# TODO: в негативных случаях проверьте, что fake_bookings.added
-#  не изменился по сравнению с состоянием до вызова
+
+@pytest.mark.unit
+def test_missing_room(fake_rooms, fake_bookings):
+    before = fake_bookings.added.copy()
+
+    with pytest.raises(LookupError, match="Комната 99 не найдена"):
+        book_room(99, "Анна", at(10), at(11), fake_rooms, fake_bookings)
+
+    assert fake_bookings.added == before
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("end", [at(10), at(9)], ids=["zero-length", "reversed"])
+def test_invalid_interval(end, room, fake_rooms, fake_bookings):
+    before = fake_bookings.added.copy()
+
+    with pytest.raises(ValueError, match="Время начала должно быть раньше"):
+        book_room(room.id, "Анна", at(10), end, fake_rooms, fake_bookings)
+
+    assert fake_bookings.added == before
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "start, end, overlaps",
+    [
+        pytest.param(at(9), at(10), False, id="touch-left"),
+        pytest.param(at(11), at(12), False, id="touch-right"),
+        pytest.param(at(10, 30), at(11, 30), True, id="overlap-right"),
+        pytest.param(at(9, 30), at(10, 30), True, id="overlap-left"),
+        pytest.param(at(10), at(11), True, id="identical"),
+        pytest.param(at(9), at(12), True, id="contains-existing"),
+        pytest.param(at(10, 15), at(10, 45), True, id="inside-existing"),
+        pytest.param(at(10), at(10, 30), True, id="same-start"),
+        pytest.param(at(10, 30), at(11), True, id="same-end"),
+        pytest.param(at(9), at(10, 1), True, id="one-minute-left"),
+        pytest.param(at(10, 59), at(12), True, id="one-minute-right"),
+        pytest.param(at(9), at(9, 59), False, id="gap-left"),
+        pytest.param(at(11, 1), at(12), False, id="gap-right"),
+    ],
+)
+def test_booking_boundaries(start, end, overlaps, room, fake_rooms, fake_bookings):
+    existing = Booking(room_id=room.id, organizer="Анна", start_time=at(10), end_time=at(11))
+    fake_bookings.add(existing)
+    before = fake_bookings.added.copy()
+
+    if overlaps:
+        with pytest.raises(ValueError, match="Комната уже забронирована"):
+            book_room(room.id, "Борис", start, end, fake_rooms, fake_bookings)
+        assert fake_bookings.added == before
+    else:
+        booking = book_room(room.id, "Борис", start, end, fake_rooms, fake_bookings)
+        assert fake_bookings.added == [existing, booking]
+        assert (booking.start_time, booking.end_time) == (start, end)
+
+    assert (existing.start_time, existing.end_time) == (at(10), at(11))
